@@ -39,6 +39,7 @@ namespace MusicWidget.NativeApp
         private bool libraryEditor;
         private IntPtr handle;
         private bool acrylic;
+        private bool liquidBackdrop;
         private bool inMove;
         private string language;
         private string renderedDesign;
@@ -54,8 +55,15 @@ namespace MusicWidget.NativeApp
         internal bool AcrylicActive { get { return acrylic; } }
         internal IntPtr Hwnd { get { return handle; } }
         internal bool Motion { get { return !Model.Settings.ReducedMotion && SystemParameters.ClientAreaAnimation; } }
-        private double PlayerCornerRadius { get { return currentPane == "player" && Model.Settings.DesignMode == "Compact" ?
-            8 * Model.Settings.SizeScale : 8; } }
+        private bool UseLiquidGlass { get { return Model.Settings.LiquidPlayer && !SystemParameters.HighContrast; } }
+        private double PlayerCornerRadius
+        {
+            get
+            {
+                bool compact = currentPane == "player" && Model.Settings.DesignMode == "Compact";
+                return (UseLiquidGlass ? 12 : 8) * (compact ? Model.Settings.SizeScale : 1);
+            }
+        }
 
         internal WidgetWindow(PlayerModel model)
         {
@@ -81,7 +89,12 @@ namespace MusicWidget.NativeApp
             barsTimer.Tick += (sender, args) => UpdateBars(Model.ReadVisualizer());
             SourceInitialized += (sender, args) => ConfigureGlass();
             SizeChanged += (sender, args) => ApplyRegion();
-            IsVisibleChanged += (sender, args) => UpdateActivity();
+            IsVisibleChanged += (sender, args) =>
+            {
+                UpdateActivity();
+                if (IsVisible) RefreshPlayback();
+                else if (seekBar != null) seekBar.StopProgressAnimation();
+            };
             MouseEnter += (sender, args) => UpdateActivity();
             MouseLeave += (sender, args) => UpdateActivity();
             Activated += (sender, args) => { if (removalConfirmation != null) removalConfirmation.FocusCancel(); UpdateActivity(); };
@@ -120,8 +133,9 @@ namespace MusicWidget.NativeApp
                     return IntPtr.Zero;
                 });
             }
+            liquidBackdrop = UseLiquidGlass;
             acrylic = !SystemParameters.HighContrast && WindowsTransparencyEnabled() && NativeBackdrop.Apply(handle, true) >= 0 &&
-                NativeBackdrop.TrySetPlayerAcrylic(handle, true);
+                NativeBackdrop.TrySetPlayerAcrylic(handle, true, liquidBackdrop);
             if (shell != null) shell.SetBackdrop(acrylic);
             ApplyWindowBounds();
             ApplyRegion();
@@ -197,6 +211,12 @@ namespace MusicWidget.NativeApp
             CloseFloater();
             EndDesignTransition();
             string previousDesign = renderedDesign;
+            bool liquid = UseLiquidGlass;
+            SetValue(Mini.LiquidGlass.EnabledProperty, liquid);
+            Resources["MusicWidget.ScrollGrip"] = liquid
+                ? (Brush)Mini.Glass.Gradient(Color.FromArgb(162, 255, 255, 255), Color.FromArgb(83, 202, 217, 241),
+                    new Point(0, 0), new Point(1, 0))
+                : Mini.Glass.Solid(Color.FromArgb(85, 214, 224, 242));
             var previousSize = lastPlayerSize;
             double previousRadius = lastPlayerRadius;
             bool changeDesign = currentPane == "player" && previousDesign != null &&
@@ -223,7 +243,12 @@ namespace MusicWidget.NativeApp
                 default: view = BuildPlayer(); break;
             }
             paneLayer = new Grid { ClipToBounds = true, Background = Brushes.Transparent };
-            shell = Glass.Card(acrylic, PlayerCornerRadius);
+            if (acrylic && liquidBackdrop != liquid)
+            {
+                acrylic = NativeBackdrop.TrySetPlayerAcrylic(handle, true, liquid);
+                liquidBackdrop = liquid;
+            }
+            shell = Glass.Card(acrylic, PlayerCornerRadius, liquid);
             paneLayer.Children.Add(shell);
             if (currentPane != "player") view.Margin = new Thickness(22, 23, 22, 20);
             paneLayer.Children.Add(view);
@@ -253,7 +278,7 @@ namespace MusicWidget.NativeApp
             Topmost = Model.Settings.AlwaysOnTop;
             UpdateAura();
             if (oldLanguage != language && online != null) online.RefreshLanguage();
-            if (rebuild) RefreshPane();
+            if (rebuild || UseLiquidGlass != Mini.LiquidGlass.Enabled(this)) RefreshPane();
             else
             {
                 ApplyWindowBounds();
@@ -296,6 +321,9 @@ namespace MusicWidget.NativeApp
         private void UpdateActivity()
         {
             Mini.Glass.MotionEnabled = Motion;
+            Model.SetProgressVisible(IsVisible && currentPane == "player");
+            var material = shell as PlayerGlass;
+            if (material != null && paneLayer != null) material.SetLight(paneLayer, Motion && IsVisible);
             bool animate = IsVisible && Motion && (IsMouseOver || IsActive);
             if (animate && Model.Settings.AuraMode == "RGB")
             {

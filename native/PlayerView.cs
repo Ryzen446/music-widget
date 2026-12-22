@@ -22,7 +22,6 @@ namespace MusicWidget.NativeApp
         private TextBlock speed;
         private TextBlock volumeLabel;
         private TextBlock popupVolumeLabel;
-        private TextBlock repeatOne;
         private Mini.GlassRange seekBar;
         private Mini.GlassRange volumeBar;
         private Mini.GlassRange popupVolumeBar;
@@ -38,6 +37,7 @@ namespace MusicWidget.NativeApp
         private bool isUpdatingPlayback;
         private bool? lastPlaying;
         private bool? lastMute;
+        private int lastRepeatMode = -1;
         private double resizeScale;
 
         private FrameworkElement BuildPlayer()
@@ -53,8 +53,6 @@ namespace MusicWidget.NativeApp
             root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(11) });
             var row = new Grid { Margin = new Thickness(12, 3, 12, 0) };
             row.ColumnDefinitions.Add(new ColumnDefinition());
-            for (int column = 0; column < 4; ++column)
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(35) });
 
             titleViewport = new Grid { ClipToBounds = true };
             titleShift = new TranslateTransform();
@@ -71,15 +69,14 @@ namespace MusicWidget.NativeApp
             row.Children.Add(titleViewport);
 
             const double buttonSize = 28;
+            repeatButton = BuildRepeatButton(buttonSize);
             muteButton = Glass.IconButton("volume", T("adjustVolume"), () => ShowMiniVolume(muteButton), buttonSize);
             playButton = Glass.IconButton("play", T("play"), PlayPause, buttonSize);
             var next = Glass.IconButton("next", T("next"), Next, buttonSize);
             Mini.GlassButton options = null;
             options = Glass.IconButton("more", T("options"), () => ShowOptions(options), buttonSize);
-            AddMiniButton(row, muteButton, 1);
-            AddMiniButton(row, playButton, 2);
-            AddMiniButton(row, next, 3);
-            AddMiniButton(row, options, 4);
+            foreach (var button in new[] { repeatButton, muteButton, playButton, next, options })
+                AddMiniButton(row, button);
             row.MouseRightButtonUp += (sender, e) => { e.Handled = true; ShowOptions(options); };
             root.Children.Add(row);
 
@@ -90,12 +87,22 @@ namespace MusicWidget.NativeApp
             return root;
         }
 
-        private static void AddMiniButton(Grid row, Button button, int column)
+        private static void AddMiniButton(Grid row, Button button)
         {
-            Grid.SetColumn(button, column);
+            Grid.SetColumn(button, row.ColumnDefinitions.Count);
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(35) });
             button.HorizontalAlignment = HorizontalAlignment.Right;
             button.VerticalAlignment = VerticalAlignment.Center;
             row.Children.Add(button);
+        }
+
+        private Mini.GlassButton BuildRepeatButton(double size)
+        {
+            return Glass.IconButton("repeat", T("repeat"), () =>
+            {
+                Model.Settings.RepeatMode = (Model.Settings.RepeatMode + 1) % 3;
+                Model.ApplySettings();
+            }, size);
         }
 
         private FrameworkElement BuildCompact()
@@ -148,18 +155,10 @@ namespace MusicWidget.NativeApp
             transport.RenderTransform = new TranslateTransform(0, 5);
             shuffleButton = Glass.IconButton("shuffle", T("shuffle"), () => { Model.Settings.IsShuffle = !Model.Settings.IsShuffle; Model.ApplySettings(); }, 44);
             playButton = Glass.IconButton("play", T("play"), PlayPause, 45);
-            repeatButton = Glass.IconButton("repeat", T("repeat"), () => { Model.Settings.RepeatMode = (Model.Settings.RepeatMode + 1) % 3; Model.ApplySettings(); }, 44);
-            var repeatWrap = new Grid();
-            repeatWrap.Children.Add(repeatButton);
-            repeatOne = Glass.Text("1", 8);
-            repeatOne.HorizontalAlignment = HorizontalAlignment.Left;
-            repeatOne.VerticalAlignment = VerticalAlignment.Top;
-            repeatOne.Margin = new Thickness(10, 6, 0, 0);
-            repeatOne.IsHitTestVisible = false;
-            repeatWrap.Children.Add(repeatOne);
+            repeatButton = BuildRepeatButton(44);
             foreach (var control in new FrameworkElement[] {
                 shuffleButton, Glass.IconButton("prev", T("previous"), Previous, 44), playButton,
-                Glass.IconButton("next", T("next"), Next, 44), repeatWrap })
+                Glass.IconButton("next", T("next"), Next, 44), repeatButton })
             {
                 control.Margin = new Thickness(6, 0, 6, 0);
                 transport.Children.Add(control);
@@ -185,7 +184,7 @@ namespace MusicWidget.NativeApp
                 HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom, Focusable = true,
                 FocusVisualStyle = null
             };
-            var resizeFace = new FrameworkElementFactory(typeof(Border), "ResizeFace");
+            var resizeFace = new FrameworkElementFactory(UseLiquidGlass ? typeof(GlassUi.RaisedCard) : typeof(Border), "ResizeFace");
             resizeFace.SetResourceReference(Border.BackgroundProperty, GlassUi.Rest);
             resizeFace.SetValue(Border.BorderBrushProperty, Mini.Glass.Gradient(Color.FromArgb(128, 255, 255, 255),
                 Color.FromArgb(53, 255, 255, 255), new Point(0, 0), new Point(.9, 1)));
@@ -235,7 +234,7 @@ namespace MusicWidget.NativeApp
             {
                 Width = 43, Height = 43, HorizontalAlignment = HorizontalAlignment.Left
             };
-            material.Children.Add(Glass.Card(true, 14));
+            material.Children.Add(Glass.Card(true, 14, UseLiquidGlass));
             var line = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
             meter = new ScaleTransform[5];
             for (int i = 0; i < meter.Length; ++i)
@@ -356,6 +355,14 @@ namespace MusicWidget.NativeApp
                 if (renderedDesign == "Compact") UpdateHint(muteButton, silent ? "unmute" : "mute");
                 lastMute = silent;
             }
+            if (lastRepeatMode != settings.RepeatMode)
+            {
+                bool single = settings.RepeatMode == 1, off = settings.RepeatMode == 2;
+                repeatButton.SetIcon(single ? "repeatOne" : off ? "repeatOff" : "repeat");
+                repeatButton.Opacity = off ? .78 : 1;
+                UpdateHint(repeatButton, single ? "repeatTrack" : off ? "repeatOff" : "repeatList");
+                lastRepeatMode = settings.RepeatMode;
+            }
             if (popupMuteButton != null)
             {
                 popupMuteButton.SetIcon(silent ? "muted" : "volume");
@@ -370,8 +377,6 @@ namespace MusicWidget.NativeApp
                 speed.Text = settings.PlaybackSpeed.ToString("0.##", CultureInfo.CurrentCulture) + "\u00d7" +
                     (Model.SleepMinutes > 0 ? " \u00b7 " + T("sleepRemaining", "minutes", Model.SleepMinutes.ToString(CultureInfo.CurrentCulture)) : "");
                 shuffleButton.Opacity = settings.IsShuffle ? 1 : .62;
-                repeatButton.Opacity = settings.RepeatMode == 2 ? .62 : 1;
-                repeatOne.Visibility = settings.RepeatMode == 1 ? Visibility.Visible : Visibility.Collapsed;
             }
             isUpdatingPlayback = true;
             try
@@ -444,13 +449,14 @@ namespace MusicWidget.NativeApp
         {
             UpdateMarquee(false);
             if (seekBar != null) seekBar.StopProgressAnimation();
-            songTitle = subtitle = time = speed = volumeLabel = popupVolumeLabel = repeatOne = null;
+            songTitle = subtitle = time = speed = volumeLabel = popupVolumeLabel = null;
             seekBar = volumeBar = popupVolumeBar = null;
             playButton = muteButton = popupMuteButton = shuffleButton = repeatButton = null;
             meter = null;
             titleViewport = null;
             titleShift = null;
             lastPlaying = lastMute = null;
+            lastRepeatMode = -1;
         }
     }
 }

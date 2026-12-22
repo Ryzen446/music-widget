@@ -11,6 +11,7 @@ public sealed class MusicWidgetTrayMenu : ToolStripDropDown
     private readonly Font titleFont = new Font("Segoe UI", 9f, FontStyle.Bold);
     private readonly Image titleImage;
     internal Image TitleImage { get { return titleImage; } }
+    internal Color? LiquidTint { get; set; }
     private bool sizing;
 
     public MusicWidgetTrayMenu(string imagePath) : this(LoadIcon(imagePath))
@@ -183,10 +184,26 @@ public sealed class MusicWidgetTrayRenderer : ToolStripProfessionalRenderer
     protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e)
     {
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        using (Brush brush = new SolidBrush(Surface))
-        using (GraphicsPath path = Rounded(new RectangleF(0, 0, e.ToolStrip.Width, e.ToolStrip.Height), 9f * e.Graphics.DpiX / 96f))
-            e.Graphics.FillPath(brush, path);
         MusicWidgetTrayMenu menu = e.ToolStrip as MusicWidgetTrayMenu;
+        using (GraphicsPath path = Rounded(new RectangleF(0, 0, e.ToolStrip.Width, e.ToolStrip.Height), 9f * e.Graphics.DpiX / 96f))
+        {
+            using (Brush brush = new SolidBrush(Surface)) e.Graphics.FillPath(brush, path);
+            if (menu != null && menu.LiquidTint.HasValue)
+            {
+                // The notification menu is a native WinForms surface. Paint its
+                // tinted reflection on demand without creating a second WPF window.
+                using (var wash = new LinearGradientBrush(menu.ClientRectangle,
+                    Color.FromArgb(39, menu.LiquidTint.Value), Color.FromArgb(8, menu.LiquidTint.Value), 46f))
+                using (var light = new LinearGradientBrush(menu.ClientRectangle,
+                    Color.FromArgb(42, Color.White), Color.Transparent, 90f))
+                {
+                    light.Blend = new Blend { Positions = new[] { 0f, .09f, .55f, .94f, 1f },
+                        Factors = new[] { 0f, .83f, 1f, .94f, .64f } };
+                    e.Graphics.FillPath(wash, path);
+                    e.Graphics.FillPath(light, path);
+                }
+            }
+        }
         if (menu != null && menu.Items.Count > 0)
         {
             ToolStripItem header = menu.Items[0];
@@ -207,7 +224,12 @@ public sealed class MusicWidgetTrayRenderer : ToolStripProfessionalRenderer
     protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
     {
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        using (Pen pen = new Pen(Color.FromArgb(48, 48, 53)))
+        var menu = e.ToolStrip as MusicWidgetTrayMenu;
+        using (Brush edge = menu != null && menu.LiquidTint.HasValue
+            ? (Brush)new LinearGradientBrush(menu.ClientRectangle, Color.FromArgb(174, Color.White),
+                Color.FromArgb(42, Color.White), 58f)
+            : new SolidBrush(Color.FromArgb(48, 48, 53)))
+        using (Pen pen = new Pen(edge))
         using (GraphicsPath path = Rounded(new RectangleF(.5f, .5f, e.ToolStrip.Width - 1, e.ToolStrip.Height - 1), 9f * e.Graphics.DpiX / 96f))
             e.Graphics.DrawPath(pen, path);
     }
@@ -221,7 +243,11 @@ public sealed class MusicWidgetTrayRenderer : ToolStripProfessionalRenderer
         if (e.Item.Selected && e.Item.Enabled)
         {
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using (Brush brush = new SolidBrush(Hover))
+            var menu = e.ToolStrip as MusicWidgetTrayMenu;
+            using (Brush brush = menu != null && menu.LiquidTint.HasValue
+                ? (Brush)new LinearGradientBrush(new Rectangle(Point.Empty, e.Item.Size),
+                    Color.FromArgb(48, Color.White), Color.FromArgb(22, Color.White), 90f)
+                : new SolidBrush(Hover))
             using (GraphicsPath path = Rounded(new RectangleF(0, 1, e.Item.Width, e.Item.Height - 2), 5f * scale))
                 e.Graphics.FillPath(brush, path);
         }

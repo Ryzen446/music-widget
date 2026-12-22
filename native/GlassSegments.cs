@@ -8,7 +8,7 @@ using MusicWidget.NativeMini;
 
 namespace MusicWidget.NativeApp
 {
-    internal sealed class GlassSegments : Border
+    internal sealed class GlassSegments : GlassWell
     {
         private static readonly DependencyProperty SelectionProgressProperty = DependencyProperty.Register(
             "SelectionProgress", typeof(double), typeof(GlassSegments),

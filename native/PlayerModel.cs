@@ -37,6 +37,7 @@ namespace MusicWidget.NativeApp
         private DateTime? sleepDeadline;
         private int sleepMinutesReported;
         private bool wantsVisualizer;
+        private bool progressVisible = true;
         private SessionAudioVisualizer sessionVisualizer;
         private TrackSpectrumReader fileSpectrum;
         private bool fileSpectrumActive;
@@ -443,15 +444,24 @@ namespace MusicWidget.NativeApp
                 Changed(false);
             }
             if (!IsPlaying) return;
-            Notify(PlaybackUpdated);
+            if (progressVisible) Notify(PlaybackUpdated);
             if ((DateTime.UtcNow - lastSave).TotalSeconds >= 15) SaveNow();
+        }
+
+        // Decoding and track changes are driven by the audio engine. Off the
+        // player page the UI clock only needs to maintain sleep and resume state.
+        internal void SetProgressVisible(bool visible)
+        {
+            if (progressVisible == visible) return;
+            progressVisible = visible;
+            UpdateClock();
         }
 
         private void UpdateClock()
         {
             if (IsPlaying || sleepDeadline.HasValue)
             {
-                clock.Interval = TimeSpan.FromMilliseconds(IsPlaying ? 150 : 1000);
+                clock.Interval = TimeSpan.FromMilliseconds(IsPlaying && progressVisible ? 150 : 1000);
                 clock.Start();
             }
             else clock.Stop();

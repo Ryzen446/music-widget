@@ -84,7 +84,7 @@ namespace MusicWidget.NativeApp
             var heading = window.Glass.Text(title, 17, true);
             heading.TextWrapping = TextWrapping.Wrap;
             heading.VerticalAlignment = VerticalAlignment.Center;
-            var badge = new Border
+            var badge = new GlassUi.RaisedCard
             {
                 Width = 40, Height = 40, CornerRadius = new CornerRadius(20),
                 BorderBrush = DeleteEdge, BorderThickness = new Thickness(.7), Background = DeleteFill,

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
@@ -6,6 +7,9 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Media;
 using System.Windows.Threading;
+using StreamPlayer = Windows.Media.Playback.MediaPlayer;
+using StreamSource = Windows.Media.Core.MediaSource;
+using StreamFailure = Windows.Media.Playback.MediaPlayerFailedEventArgs;
 
 namespace MusicWidget.NativeApp
 {
@@ -13,15 +17,23 @@ namespace MusicWidget.NativeApp
     {
         private readonly PlayerModel model;
         private readonly DispatcherTimer timer;
+        private readonly Dispatcher dispatcher = Dispatcher.CurrentDispatcher;
+        private readonly Dictionary<string, CachedStream> recent = new Dictionary<string, CachedStream>();
+        private StreamPlayer online;
+        private StreamSource media;
         private MediaPlayer player;
         private TrackPreviewProcess request;
         private CancellationTokenSource download;
         private string downloadedFile;
         private string toolPath;
-        private Uri stream;
         private DateTime openingDeadline;
-        private bool directOpening;
         private bool resumePlayback;
+
+        private sealed class CachedStream
+        {
+            public Uri Source;
+            public DateTime Expires;
+        }
 
         public string TrackId { get; private set; }
         public string Error { get; private set; }
@@ -33,7 +45,7 @@ namespace MusicWidget.NativeApp
         public OnlinePreview(PlayerModel model)
         {
             this.model = model;
-            timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(120) };
+            timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(60) };
             timer.Tick += Poll;
             model.StateChanged += ModelChanged;
         }
@@ -51,11 +63,18 @@ namespace MusicWidget.NativeApp
             TrackId = item.Id;
             toolPath = executable;
             IsLoading = true;
+            RaiseChanged();
+            CachedStream cached;
+            if (recent.TryGetValue(item.Id, out cached) && cached.Expires > DateTime.UtcNow)
+            {
+                OpenStream(cached.Source);
+                return;
+            }
+            recent.Remove(item.Id);
             try
             {
                 request = new TrackPreviewProcess(item.Id, executable);
                 timer.Start();
-                RaiseChanged();
             }
             catch (Exception) { Fail("previewToolFailed"); }
         }
@@ -65,28 +84,81 @@ namespace MusicWidget.NativeApp
             if (request != null && request.IsCompleted)
             {
                 string url = request.StreamUrl;
+                string error = request.Error;
                 request.Dispose();
                 request = null;
+                if (error != null) { Fail(error); return; }
+                Uri stream;
                 if (!Uri.TryCreate(url, UriKind.Absolute, out stream))
                 {
                     StartLocalFallback();
                     return;
                 }
-                OpenMedia(stream, true);
+                OpenStream(stream);
                 return;
             }
-            if (IsLoading && player != null && DateTime.UtcNow > openingDeadline)
+            if (IsLoading && DateTime.UtcNow > openingDeadline && request == null)
             {
-                if (directOpening) StartLocalFallback();
+                if (online != null) StartLocalFallback();
                 else Fail("previewOpenFailed");
             }
         }
 
-        private void OpenMedia(Uri source, bool direct)
+        // WPF's MediaPlayer may reject a remote HTTPS URI before it reads any
+        // audio. Use the Windows streaming engine and keep WPF for local files.
+        private void OpenStream(Uri source)
+        {
+            try
+            {
+                openingDeadline = DateTime.UtcNow.AddSeconds(10);
+                online = new StreamPlayer { AutoPlay = false, IsMuted = true };
+                online.CommandManager.IsEnabled = false;
+                online.MediaOpened += StreamOpened;
+                online.MediaEnded += StreamEnded;
+                online.MediaFailed += StreamFailed;
+                media = StreamSource.CreateFromUri(source);
+                online.Source = media;
+                timer.Start();
+            }
+            catch (Exception) { StartLocalFallback(); }
+        }
+
+        private void StreamOpened(StreamPlayer sender, object args)
+        {
+            dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (!ReferenceEquals(online, sender) || !IsLoading) return;
+                if (!recent.ContainsKey(TrackId))
+                {
+                    if (recent.Count >= 8) recent.Clear();
+                    recent[TrackId] = new CachedStream { Source = media.Uri, Expires = DateTime.UtcNow.AddMinutes(5) };
+                }
+                IsLoading = false;
+                timer.Stop();
+                Play();
+            }));
+        }
+
+        private void StreamEnded(StreamPlayer sender, object args)
+        {
+            dispatcher.BeginInvoke(new Action(() => { if (ReferenceEquals(online, sender)) Stop(true); }));
+        }
+
+        private void StreamFailed(StreamPlayer sender, StreamFailure args)
+        {
+            dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (!ReferenceEquals(online, sender)) return;
+                recent.Remove(TrackId);
+                if (IsLoading) StartLocalFallback();
+                else Fail("previewPlayFailed");
+            }));
+        }
+
+        private void OpenLocalFile(Uri source)
         {
             CloseMedia();
-            directOpening = direct;
-            openingDeadline = DateTime.UtcNow.AddSeconds(direct ? 4 : 15);
+            openingDeadline = DateTime.UtcNow.AddSeconds(15);
             player = new MediaPlayer();
             player.MediaOpened += MediaOpened;
             player.MediaEnded += MediaEnded;
@@ -97,11 +169,7 @@ namespace MusicWidget.NativeApp
                 player.Open(source);
                 timer.Start();
             }
-            catch (Exception)
-            {
-                if (direct) StartLocalFallback();
-                else Fail("previewOpenFailed");
-            }
+            catch (Exception) { Fail("previewOpenFailed"); }
         }
 
         private void MediaOpened(object sender, EventArgs args)
@@ -116,7 +184,7 @@ namespace MusicWidget.NativeApp
         {
             resumePlayback = model.PreparePreview();
             ModelChanged();
-            try { player.Play(); }
+            try { if (online != null) online.Play(); else player.Play(); }
             catch (Exception) { Fail("previewPlayFailed"); return; }
             IsPlaying = true;
             RaiseChanged();
@@ -124,7 +192,7 @@ namespace MusicWidget.NativeApp
 
         private void Pause()
         {
-            try { player.Pause(); }
+            try { if (online != null) online.Pause(); else player.Pause(); }
             catch (Exception) { Fail("previewPlayFailed"); return; }
             IsPlaying = false;
             if (resumePlayback) model.ResumeFromPreview(true);
@@ -140,8 +208,7 @@ namespace MusicWidget.NativeApp
         private void MediaFailed(object sender, ExceptionEventArgs args)
         {
             if (!ReferenceEquals(player, sender)) return;
-            if (IsLoading && directOpening) StartLocalFallback();
-            else Fail("previewPlayFailed");
+            Fail(IsLoading ? "previewOpenFailed" : "previewPlayFailed");
         }
 
         private async void StartLocalFallback()
@@ -149,6 +216,7 @@ namespace MusicWidget.NativeApp
             CloseMedia();
             timer.Stop();
             if (TrackId == null || download != null) { Fail("previewOpenFailed"); return; }
+            recent.Remove(TrackId);
             string id = TrackId, executable = toolPath;
             var pending = new CancellationTokenSource(TimeSpan.FromSeconds(80));
             download = pending;
@@ -162,7 +230,7 @@ namespace MusicWidget.NativeApp
                 }
                 download = null;
                 downloadedFile = path;
-                OpenMedia(new Uri(path), false);
+                OpenLocalFile(new Uri(path));
             }
             catch (Exception)
             {
@@ -188,9 +256,9 @@ namespace MusicWidget.NativeApp
                 string arguments = "--ignore-config --no-plugin-dirs --no-cache-dir --no-cookies --no-cookies-from-browser " +
                     "--no-playlist --no-warnings --no-progress --no-simulate --encoding utf-8 --match-filters \"!is_live\" " +
                     "--socket-timeout 12 --retries 0 --extractor-retries 0 --max-filesize 192M " +
-                    "-f \"bestaudio[ext=m4a][protocol=https]/bestaudio[protocol=https]\" ";
+                    "-f \"140[protocol=https]/bestaudio[ext=m4a]/bestaudio[protocol=https]\" ";
                 if (File.Exists(Path.Combine(bin, "ffmpeg.exe")))
-                    arguments += "--ffmpeg-location " + TrackSearch.QuoteWindowsArgument(bin) + " -x --audio-format mp3 --audio-quality 4 ";
+                    arguments += "--ffmpeg-location " + TrackSearch.QuoteWindowsArgument(bin) + " -x --audio-format m4a ";
                 arguments += TrackSearch.BundledRuntimeArguments(executable) + "--print after_move:filepath -P " +
                     TrackSearch.QuoteWindowsArgument(work) + " -o preview.%(ext)s -- " + TrackSearch.QuoteWindowsArgument(url);
                 var start = new ProcessStartInfo(executable, arguments)
@@ -250,6 +318,11 @@ namespace MusicWidget.NativeApp
 
         private void ModelChanged()
         {
+            if (online != null)
+            {
+                online.Volume = model.Settings.LocalVolume;
+                online.IsMuted = model.Settings.IsMuted;
+            }
             if (player != null)
             {
                 player.Volume = model.Settings.LocalVolume;
@@ -282,7 +355,6 @@ namespace MusicWidget.NativeApp
             DeleteTemporaryFile(downloadedFile);
             downloadedFile = null;
             toolPath = null;
-            stream = null;
             TrackId = null;
             Error = null;
             IsLoading = false;
@@ -294,6 +366,16 @@ namespace MusicWidget.NativeApp
 
         private void CloseMedia()
         {
+            var remote = online;
+            online = null;
+            if (remote != null)
+            {
+                remote.MediaOpened -= StreamOpened;
+                remote.MediaEnded -= StreamEnded;
+                remote.MediaFailed -= StreamFailed;
+                remote.Dispose();
+            }
+            if (media != null) { media.Dispose(); media = null; }
             var previous = player;
             player = null;
             if (previous == null) return;
@@ -319,6 +401,7 @@ namespace MusicWidget.NativeApp
         public void Dispose()
         {
             model.StateChanged -= ModelChanged;
+            recent.Clear();
             Reset(false);
         }
     }

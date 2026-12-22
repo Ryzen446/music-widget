@@ -105,6 +105,8 @@ namespace MusicWidget.NativeApp
             var rect = new Rect(.5, .5, ActualWidth - 1, ActualHeight - 1);
             drawing.DrawRoundedRectangle(hue, null, rect, 12, 12);
             drawing.DrawRoundedRectangle(ValueShade, IsKeyboardFocused && MusicWidget.NativeMini.Glass.ShowKeyboardFocus(this) ? CursorStroke : Edge, rect, 12, 12);
+            if (LiquidGlass.Enabled(this) && !IsKeyboardFocused)
+                LiquidGlass.DrawControl(drawing, rect, 12, true);
             var selected = new Point(Bound(value.Saturation * ActualWidth, 6, ActualWidth - 6),
                 Bound((1 - value.Brightness) * ActualHeight, 6, ActualHeight - 6));
             drawing.DrawEllipse(null, CursorShadow, new Point(selected.X, selected.Y + 1), 6, 6);
@@ -232,9 +234,13 @@ namespace MusicWidget.NativeApp
             dc.DrawRoundedRectangle(Rainbow, null, new Rect(0, center - 4, ActualWidth, 8), 2, 2);
             if (amount > 0)
                 dc.DrawRectangle(HueProgress, null, new Rect(0, center - 3, ActualWidth * amount, 6));
+            bool liquid = LiquidGlass.Enabled(this);
+            if (liquid) dc.DrawRoundedRectangle(LiquidGlass.RailLight, null, new Rect(0, center - 4, ActualWidth, 8), 2, 2);
             double x = (ActualWidth - 28) * amount;
             var thumb = Glass.LensBounds(new Rect(x, center - 8.5, 28, 17), Math.Max(0, (double)GetValue(LensProperty)), .3, .45);
-            dc.DrawRoundedRectangle(IsMouseCaptured ? Glass.HeldLens : ThumbFill, ThumbEdge, thumb, thumb.Height / 2, thumb.Height / 2);
+            if (liquid) ControlGlass.Draw(dc, thumb, thumb.Height / 2, IsMouseCaptured ? Glass.HeldLens : LiquidGlass.Knob,
+                lift: false, liquid: true);
+            else dc.DrawRoundedRectangle(IsMouseCaptured ? Glass.HeldLens : ThumbFill, ThumbEdge, thumb, thumb.Height / 2, thumb.Height / 2);
             if (IsKeyboardFocused && Glass.ShowKeyboardFocus(this))
                 dc.DrawRoundedRectangle(null, ThumbEdge, new Rect(.5, center - 5, ActualWidth - 1, 10), 4, 4);
         }
@@ -353,7 +359,13 @@ namespace MusicWidget.NativeApp
             if (ActualWidth < 4 || ActualHeight < 4) return;
             bool focused = IsKeyboardFocused && Glass.ShowKeyboardFocus(this);
             var bounds = new Rect(RenderSize);
-            if (IsChecked == true) ControlGlass.Draw(dc, bounds, 14, Background, focused, lift: false);
+            bool liquid = LiquidGlass.Enabled(this);
+            if (IsChecked == true) ControlGlass.Draw(dc, bounds, 14, Background, focused, lift: false, liquid: liquid);
+            else if (liquid && !focused)
+            {
+                dc.DrawRoundedRectangle(ControlGlass.WellFill, null, bounds, 14, 14);
+                LiquidGlass.DrawControl(dc, bounds, 14, true);
+            }
             else
             {
                 bounds.Inflate(-.5, -.5);
@@ -361,7 +373,7 @@ namespace MusicWidget.NativeApp
             }
             var thumb = Glass.LensBounds(new Rect(3 + (ActualWidth - 36) * (double)GetValue(ThumbProgressProperty), 3, 30, ActualHeight - 6),
                 Math.Max(0, (double)GetValue(LensProperty)), .22, .30);
-            ControlGlass.Draw(dc, thumb, thumb.Height / 2, IsPressed ? Glass.HeldLens : Knob);
+            ControlGlass.Draw(dc, thumb, thumb.Height / 2, IsPressed ? Glass.HeldLens : Knob, liquid: liquid);
         }
 
         private static Pen CreateWellEdge()

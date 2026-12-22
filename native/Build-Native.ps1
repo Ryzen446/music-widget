@@ -22,11 +22,17 @@ $cscArgs = @(
 )
 foreach ($assembly in 'WPF\WindowsBase.dll','WPF\PresentationCore.dll','WPF\PresentationFramework.dll','System.Xaml.dll',
     'System.Windows.Forms.dll','System.Drawing.dll','Microsoft.CSharp.dll','System.Web.Extensions.dll',
-    'System.IO.Compression.dll','System.IO.Compression.FileSystem.dll','System.Net.Http.dll') {
+    'System.IO.Compression.dll','System.IO.Compression.FileSystem.dll','System.Net.Http.dll',
+    'System.Runtime.dll','System.Runtime.WindowsRuntime.dll','System.Runtime.InteropServices.WindowsRuntime.dll') {
     $cscArgs += "/reference:$(Join-Path $framework $assembly)"
+}
+# Use the WinRT contracts shipped with Windows, without requiring a separate SDK.
+foreach ($contract in 'Foundation','Media','Storage','Graphics','Devices','Networking','UI','Security','System','ApplicationModel') {
+    $cscArgs += "/reference:$(Join-Path $env:WINDIR "System32\WinMetadata\Windows.$contract.winmd")"
 }
 $cscArgs += @(Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.cs' -File | ForEach-Object FullName)
 $cscArgs += Join-Path $repo 'experimental\native-mini\GlassControls.cs'
+$cscArgs += Join-Path $repo 'experimental\native-mini\LiquidGlass.cs'
 foreach ($source in 'NativeBackdrop.cs','TrayMenu.cs','GlobalHotkeys.cs','AudioVisualization.cs','TrackSpectrum.cs','TrackSearch.cs','TrackDownloader.cs') {
     $cscArgs += Join-Path $repo "lib\$source"
 }

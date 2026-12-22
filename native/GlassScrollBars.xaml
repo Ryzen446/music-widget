@@ -7,7 +7,7 @@
     <ControlTemplate x:Key="GlassScrollThumb" TargetType="{x:Type Thumb}">
         <Border Background="Transparent">
             <Border x:Name="Grip" CornerRadius="3" Margin="1"
-                    Background="#55D6E0F2" />
+                    Background="{DynamicResource MusicWidget.ScrollGrip}" />
         </Border>
         <ControlTemplate.Triggers>
             <Trigger Property="IsMouseOver" Value="True">

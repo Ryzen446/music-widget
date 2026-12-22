@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 [CmdletBinding()]
 param(
-    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version = '6.1.5',
+    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version = '6.1.9',
     [string]$OutputDirectory,
     [string]$CompilerPath,
     [switch]$SmokeTest

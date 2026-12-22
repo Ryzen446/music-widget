@@ -318,6 +318,11 @@ public static class NativeBackdrop
     // inactive window. The player deliberately opens without activation.
     public static bool TrySetPlayerAcrylic(IntPtr hwnd, bool enabled)
     {
+        return TrySetPlayerAcrylic(hwnd, enabled, false);
+    }
+
+    public static bool TrySetPlayerAcrylic(IntPtr hwnd, bool enabled, bool liquid)
+    {
         if (hwnd == IntPtr.Zero || !IsWindow(hwnd)) return false;
         const int WcaAccentPolicy = 19;
         const int AccentDisabled = 0;
@@ -325,7 +330,9 @@ public static class NativeBackdrop
         var policy = new AccentPolicy {
             State = enabled ? AccentAcrylicBlurBehind : AccentDisabled,
             Flags = enabled ? 2 : 0,
-            GradientColor = enabled ? 0x301B1715 : 0 // Alpha, blue, green, red
+            // The lens supplies its own color and edge shading. Keep the underlying
+            // live desktop visible even with a black aura. Format is ABGR.
+            GradientColor = enabled ? (liquid ? 0x08332C29 : 0x301B1715) : 0
         };
         int size = Marshal.SizeOf(typeof(AccentPolicy));
         var attribute = new WindowCompositionAttributeData {

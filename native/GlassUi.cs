@@ -29,10 +29,15 @@ namespace MusicWidget.NativeApp
             if (Raised && Background != null && (solid == null || solid.Color.A != 0))
             {
                 ControlGlass.Draw(drawing, bounds, radius, Background, BorderBrush == Glass.InkBrush,
-                    edge: BorderBrush == Brushes.Transparent ? null : BorderBrush);
+                    edge: BorderBrush == Brushes.Transparent ? null : BorderBrush, liquid: LiquidGlass.Enabled(this));
                 return;
             }
             drawing.DrawRoundedRectangle(Background, null, bounds, radius, radius);
+            if (!Raised && LiquidGlass.Enabled(this) && BorderBrush != Glass.InkBrush)
+            {
+                LiquidGlass.DrawControl(drawing, bounds, radius, true);
+                return;
+            }
             double stroke = BorderThickness.Left;
             if (BorderBrush == null || BorderBrush == Brushes.Transparent || stroke <= 0 || radius <= stroke / 2) return;
             bounds.Inflate(-stroke / 2, -stroke / 2);
@@ -47,6 +52,18 @@ namespace MusicWidget.NativeApp
         protected override bool Raised { get { return true; } }
     }
 
+    internal class GlassWell : Border
+    {
+        protected override void OnRender(DrawingContext drawing)
+        {
+            if (!LiquidGlass.Enabled(this)) { base.OnRender(drawing); return; }
+            var bounds = new Rect(RenderSize);
+            var radius = CornerRadius.TopLeft;
+            drawing.DrawRoundedRectangle(Background, null, bounds, radius, radius);
+            LiquidGlass.DrawControl(drawing, bounds, radius, true);
+        }
+    }
+
     internal sealed class GlassUi
     {
         private readonly WidgetWindow window;
@@ -59,7 +76,9 @@ namespace MusicWidget.NativeApp
         private const string PopupMaterial = "MusicWidget.PopupMaterial";
         private const string AcrylicPopupMaterial = "MusicWidget.AcrylicPopupMaterial";
         private const string AcrylicVolumeMaterial = "MusicWidget.AcrylicVolumeMaterial";
+        internal const string DetachedMaterial = "MusicWidget.DetachedMaterial";
         internal const string VisualizerBrushKey = "MusicWidget.Visualizer";
+        internal const string ProgressBrushKey = "MusicWidget.Progress";
         private static readonly Brush Muted = Glass.Solid(Color.FromRgb(205, 213, 226));
         private readonly Style buttonStyle;
         private static readonly Style inputStyle = CreateInputStyle();
@@ -88,6 +107,7 @@ namespace MusicWidget.NativeApp
             resources[Press] = Glass.Solid(Glass.Alpha(Glass.Mix(aura, Colors.White, .45), 25));
             resources[MenuHover] = Glass.Solid(Glass.Mix(aura, Color.FromArgb(18, 255, 255, 255), .13));
             resources[Selected] = ControlGlass.Fill(aura, true);
+            resources[ProgressBrushKey] = LiquidGlass.Progress(aura);
             resources[VisualizerBrushKey] = Glass.Gradient(Colors.White, Glass.Alpha(aura, 204), new Point(0, 0), new Point(0, 1));
             Color tint = Glass.Mix(aura, Color.FromRgb(21, 16, 24), .26);
             resources[PopupMaterial] = PopoverTint(tint);
@@ -97,6 +117,7 @@ namespace MusicWidget.NativeApp
             resources[AcrylicPopupMaterial] = AcrylicTint(menu, 157, .035, .01);
             Color volume = Glass.Mix(aura, Color.FromRgb(17, 16, 17), .26);
             resources[AcrylicVolumeMaterial] = AcrylicTint(volume, 167, .018, .024);
+            resources[DetachedMaterial] = AcrylicTint(menu, 214, .07, .04);
             for (int index = surfaces.Count - 1; index >= 0; --index)
             {
                 var element = surfaces[index].Target;
@@ -149,9 +170,9 @@ namespace MusicWidget.NativeApp
                 window.Resources.MergedDictionaries.Add((ResourceDictionary)System.Windows.Markup.XamlReader.Load(stream));
         }
 
-        internal CardMaterial Card(bool backdrop, double radius = 8)
+        internal CardMaterial Card(bool backdrop, double radius = 8, bool liquidPlayer = false)
         {
-            var material = new CardMaterial(Aura, null, radius);
+            var material = liquidPlayer ? new PlayerGlass(Aura, radius) : new CardMaterial(Aura, null, radius);
             material.SetBackdrop(backdrop);
             surfaces.Add(new WeakReference(material));
             return material;
@@ -334,11 +355,14 @@ namespace MusicWidget.NativeApp
             return border;
         }
 
-        private sealed class RaisedCard : Border
+        internal sealed class RaisedCard : Border
         {
+            public RaisedCard() { }
+
             protected override void OnRender(DrawingContext drawing)
             {
-                ControlGlass.Draw(drawing, new Rect(RenderSize), CornerRadius.TopLeft, Background, edge: BorderBrush);
+                ControlGlass.Draw(drawing, new Rect(RenderSize), CornerRadius.TopLeft, Background,
+                    edge: BorderBrush, liquid: LiquidGlass.Enabled(this));
             }
         }
 
@@ -349,6 +373,7 @@ namespace MusicWidget.NativeApp
                 Child = child, CornerRadius = new CornerRadius(radius), Padding = padding, ClipToBounds = true
             };
             var material = volume ? AcrylicVolumeMaterial : AcrylicPopupMaterial;
+            if (window.Motion && LiquidGlass.Enabled(window)) border.Light = new EdgeLight(border);
             border.SetResourceReference(Border.BackgroundProperty, window.AcrylicActive ? material : PopupMaterial);
             return border;
         }
@@ -356,10 +381,21 @@ namespace MusicWidget.NativeApp
         private sealed class FlyoutFrame : Border
         {
             internal Brush Backdrop { get; set; }
+            internal EdgeLight Light { get; set; }
 
             protected override void OnRender(DrawingContext drawing)
             {
-                GlassFrame.Draw(drawing, RenderSize, CornerRadius.TopLeft, Background, true, backdrop: Backdrop);
+                var radius = CornerRadius.TopLeft;
+                if (!LiquidGlass.Enabled(this))
+                {
+                    GlassFrame.Draw(drawing, RenderSize, radius, Background, true, backdrop: Backdrop);
+                    return;
+                }
+                var bounds = new Rect(RenderSize);
+                if (Backdrop != null) drawing.DrawRoundedRectangle(Backdrop, null, bounds, radius, radius);
+                drawing.DrawRoundedRectangle(Background, null, bounds, radius, radius);
+                LiquidGlass.DrawFrame(drawing, RenderSize, radius);
+                if (Light != null) Light.Draw(drawing, bounds, radius);
             }
         }
 

@@ -46,7 +46,7 @@ namespace MusicWidget.NativeApp
 
         internal static Border Track(UIElement child, double radius = 22)
         {
-            var track = new Border { Child = child };
+            var track = new GlassWell { Child = child };
             StyleTrack(track, radius);
             return track;
         }

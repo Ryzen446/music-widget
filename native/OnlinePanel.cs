@@ -56,7 +56,7 @@ namespace MusicWidget.NativeApp
             this.window = window;
             model = window.Model;
             preview = new OnlinePreview(model);
-            preview.Changed += UpdateSearchControls;
+            preview.Changed += UpdateFeedback;
             searchTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(100) };
             searchTimer.Tick += SearchCompleted;
             model.StateChanged += UpdateSearchControls;
@@ -355,7 +355,8 @@ namespace MusicWidget.NativeApp
             toolsBar = new OnlineProgressBar(window.Glass.Aura, model.Settings.ReducedMotion);
             toolsBar.Margin = new Thickness(0, 8, 0, 0);
             content.Children.Add(toolsBar);
-            enableButton = window.Glass.Button(T("enableOnlineTools"), StartTools, "download");
+            var action = OnlineToolInstaller.IsComplete(model.ToolsDirectory) ? "updateOnlineTools" : "enableOnlineTools";
+            enableButton = window.Glass.Button(T(action), StartTools, "download");
             enableButton.Margin = new Thickness(0, 9, 0, 0);
             content.Children.Add(enableButton);
             toolsCard = window.Glass.Popover(content, 14);
@@ -367,6 +368,9 @@ namespace MusicWidget.NativeApp
         private async void StartTools()
         {
             if (installing || downloading || !Environment.Is64BitOperatingSystem) return;
+            bool refresh = OnlineToolInstaller.IsComplete(model.ToolsDirectory);
+            CancelSearch();
+            StopPreview(true);
             installing = true;
             installFailed = false;
             installProgress = null;
@@ -377,7 +381,11 @@ namespace MusicWidget.NativeApp
                 installProgress = value;
                 UpdateFeedback();
             });
-            try { await OnlineToolInstaller.InstallAsync(model.ToolsDirectory, progress, lifetime.Token); }
+            try
+            {
+                await OnlineToolInstaller.InstallAsync(model.ToolsDirectory, progress, lifetime.Token, refresh);
+                if (refresh && downloadError) downloadStatus = null;
+            }
             catch (Exception) { installFailed = true; }
             finally
             {
@@ -411,7 +419,7 @@ namespace MusicWidget.NativeApp
         private void StartSearch(string input, int number)
         {
             var term = (input ?? "").Trim();
-            if (term.Length < 2 || number < 1 || number > 10 || !OnlineToolInstaller.IsAvailable(model.ToolsDirectory)) return;
+            if (installing || term.Length < 2 || number < 1 || number > 10 || !OnlineToolInstaller.IsAvailable(model.ToolsDirectory)) return;
             CancelSearch();
             StopPreview(true);
             query = term;
@@ -460,7 +468,7 @@ namespace MusicWidget.NativeApp
             if (searchRequest != null)
             {
                 for (int index = 0; index < 4; ++index)
-                    resultList.Children.Add(new Border { Background = PanelKit.Tint(window.Glass.Aura, 25), CornerRadius = new CornerRadius(14),
+                    resultList.Children.Add(new GlassUi.RaisedCard { Background = PanelKit.Tint(window.Glass.Aura, 25), CornerRadius = new CornerRadius(14),
                         Height = 76, Margin = new Thickness(0, 0, 0, 9) });
             }
             else if (results.Count == 0 && String.IsNullOrEmpty(searchError))
@@ -552,7 +560,7 @@ namespace MusicWidget.NativeApp
             bool busy = searchRequest != null;
             var term = queryDraft.Trim();
             bool activeSearch = busy && String.Equals(term, query, StringComparison.Ordinal);
-            searchButton.IsEnabled = !activeSearch && term.Length >= 2;
+            searchButton.IsEnabled = !installing && !activeSearch && term.Length >= 2;
             string current = T(activeSearch ? "searching" : "search");
             var content = (StackPanel)searchButton.Content;
             ((TextBlock)content.Children[content.Children.Count - 1]).Text = current;
@@ -578,7 +586,8 @@ namespace MusicWidget.NativeApp
                     AutomationProperties.SetName(row.Play, T(action + "Of", "title", row.Item.Title));
                     window.Glass.SetTip(row.Play, T(action));
                 }
-                row.Download.IsEnabled = !downloading;
+                row.Play.IsEnabled = !installing;
+                row.Download.IsEnabled = !installing && !downloading;
             }
         }
 
@@ -716,9 +725,11 @@ namespace MusicWidget.NativeApp
         {
             if (disposed || downloadCard == null || toolsCard == null) return;
             var tools = OnlineToolInstaller.IsComplete(model.ToolsDirectory);
-            toolsCard.Visibility = tools ? Visibility.Collapsed : Visibility.Visible;
+            bool repair = tools && (downloadStatus == "onlineRejected" || preview.Error == "previewOpenFailed" ||
+                preview.Error == "previewNotFound" || preview.Error == "onlineRejected");
+            toolsCard.Visibility = !tools || installing || installFailed || repair ? Visibility.Visible : Visibility.Collapsed;
             toolsCaption.Text = installing ? T("installingOnlineTools") : T(installFailed ? "onlineToolsInstallFailed" :
-                (Environment.Is64BitOperatingSystem ? "onlineToolsSetupHint" : "onlineToolsUnavailable"));
+                (tools ? "onlineToolsUpdateHint" : Environment.Is64BitOperatingSystem ? "onlineToolsSetupHint" : "onlineToolsUnavailable"));
             if (installing && installProgress != null) toolsCaption.Text += " " + installProgress.Tool + " · " +
                 FormatBytes(installProgress.BytesReceived) + " / " + FormatBytes(installProgress.TotalBytes);
             toolsCaption.Foreground = installFailed ? PanelKit.DangerInk : PanelKit.SubtleInk;
@@ -734,7 +745,7 @@ namespace MusicWidget.NativeApp
             downloadSize.Text = T(downloadTotal > 0 ? "downloadByteCount" : "downloadReceived", "received",
                 FormatBytes(downloadReceived)).Replace("{total}", FormatBytes(downloadTotal));
             downloadBar.Update(downloading, downloadTotal, downloadReceived);
-            if (linkButton != null) linkButton.IsEnabled = !downloading && !String.IsNullOrWhiteSpace(linkDraft);
+            if (linkButton != null) linkButton.IsEnabled = !installing && !downloading && !String.IsNullOrWhiteSpace(linkDraft);
             UpdateSearchControls();
         }
 
@@ -751,7 +762,7 @@ namespace MusicWidget.NativeApp
             CancelSearch();
             model.StateChanged -= UpdateSearchControls;
             model.PlaylistRenamed -= FollowPlaylistRename;
-            preview.Changed -= UpdateSearchControls;
+            preview.Changed -= UpdateFeedback;
             preview.Dispose();
             lifetime.Cancel();
             lifetime.Dispose();
@@ -760,6 +771,21 @@ namespace MusicWidget.NativeApp
 
     internal sealed class OnlineProgressBar : Grid
     {
+        private sealed class DownloadRail : Border
+        {
+            internal static readonly DependencyProperty FillProperty = DependencyProperty.Register(
+                "Fill", typeof(Brush), typeof(DownloadRail), new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender));
+
+            protected override void OnRender(DrawingContext dc)
+            {
+                if (!LiquidGlass.Enabled(this)) { base.OnRender(dc); return; }
+                var bounds = new Rect(RenderSize);
+                Brush fill = (Brush)GetValue(FillProperty);
+                dc.DrawRoundedRectangle(fill ?? LiquidGlass.Rail, null, bounds, 4, 4);
+                if (fill != null) dc.DrawRoundedRectangle(LiquidGlass.RailLight, null, bounds, 4, 4);
+            }
+        }
+
         private readonly Border fill;
         private readonly ScaleTransform scale;
         private readonly bool reducedMotion;
@@ -770,12 +796,13 @@ namespace MusicWidget.NativeApp
             this.reducedMotion = reducedMotion;
             Height = 8;
             ClipToBounds = true;
-            Children.Add(new Border { Background = PanelKit.ColorBrush(118, 9, 10, 17), CornerRadius = new CornerRadius(4) });
-            fill = new Border
+            Children.Add(new DownloadRail { Background = PanelKit.ColorBrush(118, 9, 10, 17), CornerRadius = new CornerRadius(4) });
+            fill = new DownloadRail
             {
                 CornerRadius = new CornerRadius(4),
                 Background = new LinearGradientBrush(Glass.Mix(aura, Colors.White, .72), Glass.Mix(aura, Colors.White, .26), 90)
             };
+            fill.SetResourceReference(DownloadRail.FillProperty, GlassUi.ProgressBrushKey);
             scale = new ScaleTransform(0, 1);
             fill.RenderTransform = scale;
             Children.Add(fill);

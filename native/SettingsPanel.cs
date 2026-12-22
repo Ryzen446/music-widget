@@ -76,6 +76,8 @@ namespace MusicWidget.NativeApp
                     UpdateLayoutDetails(sizeOptions, placementOptions, true);
                 })));
             body.Children.Add(sizeOptions);
+            body.Children.Add(Switch("liquidPlayer", "liquidPlayerHint", Settings.LiquidPlayer,
+                delegate(bool value) { Settings.LiquidPlayer = value; window.ApplySettings(false); }));
             BuildAura(body);
             body.Children.Add(placementOptions);
             UpdateLayoutDetails(sizeOptions, placementOptions, false);
@@ -260,7 +262,7 @@ namespace MusicWidget.NativeApp
             picker.Children.Add(hue);
 
             var details = new DockPanel { LastChildFill = true, Margin = new Thickness(0, 13, 0, 0) };
-            var current = new Border
+            var current = new GlassWell
             {
                 Width = 38, Height = 38, CornerRadius = new CornerRadius(11), Background = PanelKit.Tint(initial, 255),
                 BorderThickness = new Thickness(1), BorderBrush = PanelKit.ColorBrush(146, 255, 255, 255),

@@ -213,7 +213,7 @@ namespace MusicWidget.NativeMini
         }
     }
 
-    internal sealed class CardMaterial : FrameworkElement
+    internal class CardMaterial : FrameworkElement
     {
         internal static readonly DependencyProperty AnimatedBoundsProperty = DependencyProperty.Register(
             "AnimatedBounds", typeof(Rect), typeof(CardMaterial),
@@ -221,6 +221,7 @@ namespace MusicWidget.NativeMini
         private readonly Brush fallback;
         private Brush tint;
         private Brush auraReflection;
+        protected Color Aura { get; private set; }
         private bool useBackdrop;
         private double radius;
 
@@ -247,9 +248,8 @@ namespace MusicWidget.NativeMini
 
         internal void SetAura(Color aura)
         {
-            // Clear surface (22% times its .65 opacity) from the WebView material.
-            tint = Glass.Solid(Glass.Alpha(aura, 36));
-            auraReflection = GlassFrame.ReflectedAura(aura, 26, new Point(.85, .015), .76, .31);
+            Aura = aura;
+            tint = null;
             InvalidateVisual();
         }
 
@@ -259,8 +259,19 @@ namespace MusicWidget.NativeMini
             var size = animated.IsEmpty ? RenderSize : animated.Size;
             if (!animated.IsEmpty) drawing.PushTransform(new TranslateTransform(animated.X, animated.Y));
             if (!useBackdrop) drawing.DrawRoundedRectangle(fallback, null, new Rect(size), radius, radius);
-            GlassFrame.Draw(drawing, size, radius, tint, false, auraReflection: auraReflection);
+            DrawSurface(drawing, size, radius);
             if (!animated.IsEmpty) drawing.Pop();
+        }
+
+        protected virtual void DrawSurface(DrawingContext drawing, Size size, double corner)
+        {
+            if (tint == null)
+            {
+                // Clear surface (22% times its .65 opacity) from the WebView material.
+                tint = Glass.Solid(Glass.Alpha(Aura, 36));
+                auraReflection = GlassFrame.ReflectedAura(Aura, 26, new Point(.85, .015), .76, .31);
+            }
+            GlassFrame.Draw(drawing, size, corner, tint, false, auraReflection: auraReflection);
         }
     }
 
@@ -322,7 +333,7 @@ namespace MusicWidget.NativeMini
         }
 
         internal static void Draw(DrawingContext dc, Rect bounds, double radius, Brush fill, bool focused = false,
-            bool lift = true, Brush edge = null)
+            bool lift = true, Brush edge = null, bool liquid = false)
         {
             if (bounds.Width <= 1 || bounds.Height <= 1) return;
             radius = Math.Min(radius, Math.Min(bounds.Width, bounds.Height) / 2);
@@ -333,8 +344,16 @@ namespace MusicWidget.NativeMini
                 dc.DrawRoundedRectangle(Rise, null, shadow, radius, radius);
             }
             dc.DrawRoundedRectangle(fill, null, bounds, radius, radius);
-            dc.DrawRoundedRectangle(Bloom, null, bounds, radius, radius);
-            dc.DrawRoundedRectangle(CounterBloom, null, bounds, radius, radius);
+            if (liquid)
+            {
+                LiquidGlass.DrawControl(dc, bounds, radius);
+                if (!focused && edge == null) return;
+            }
+            else
+            {
+                dc.DrawRoundedRectangle(Bloom, null, bounds, radius, radius);
+                dc.DrawRoundedRectangle(CounterBloom, null, bounds, radius, radius);
+            }
             var rim = bounds;
             rim.Inflate(-.5, -.5);
             double innerRadius = Math.Max(0, radius - .5);
@@ -471,6 +490,12 @@ namespace MusicWidget.NativeMini
             var tint = (double)GetValue(TintProperty);
             DrawTint(dc, HoverBrushProperty, bounds, radius, Math.Min(1, tint));
             DrawTint(dc, PressBrushProperty, bounds, radius, Math.Max(0, tint - 1));
+            if (FillOnly && tint > 0 && LiquidGlass.Enabled(this))
+            {
+                dc.PushOpacity(Math.Min(1, tint) * .53);
+                LiquidGlass.DrawControl(dc, bounds, radius);
+                dc.Pop();
+            }
             var glint = (double)GetValue(GlintProperty);
             if (glint <= 0 || FillOnly || SystemParameters.HighContrast) return;
             var origin = new Point(bounds.X + bounds.Width * pointer.X, bounds.Y + bounds.Height * pointer.Y);
@@ -582,6 +607,8 @@ namespace MusicWidget.NativeMini
                 { "library", "M4 4v16M9 4v16M14 4v16m4-15 3 14" },
                 { "shuffle", "M3 6h3l12 12h3m-4-4 4 4-4 4M3 18h3L18 6h3m-4-4 4 4-4 4" },
                 { "repeat", "m17 2 4 4-4 4M3 11V8a2 2 0 0 1 2-2h16M7 22l-4-4 4-4m14-1v3a2 2 0 0 1-2 2H3" },
+                { "repeatOne", "M17 2l4 3.5L17 9 M3 11V8.5a3 3 0 0 1 3-3h15 M7 22l-4-3.5L7 15 M21 13v2.5a3 3 0 0 1-3 3H3 M10 10.5l2.5-2V15.5 M10.5 15.5h4" },
+                { "repeatOff", "M17 2l4 4-4 4 M10 6h11 M3 11V9a3 3 0 0 1 1-2.25 M7 22l-4-4 4-4 M3 18h11 M21 13v2a3 3 0 0 1-1 2.25 M3 3l18 18" },
                 { "hide", "M5 12h14" }, { "upload", "M12 16V3m-5 5 5-5 5 5M4 16v5h16v-5" },
                 { "link", "M10 13a4 4 0 0 0 6 0l4-4a4 4 0 0 0-6-6l-2 2M14 11a4 4 0 0 0-6 0l-4 4a4 4 0 0 0 6 6l2-2" },
                 { "check", "m5 12 4 4L19 6" },
@@ -616,7 +643,8 @@ namespace MusicWidget.NativeMini
             drawing.PushOpacity(IsEnabled ? 1 : 0.45);
             var ink = Glass.InkBrush;
             var bounds = new Rect(center.X - r, center.Y - r, r * 2, r * 2);
-            ControlGlass.Draw(drawing, bounds, r, restingFill, IsKeyboardFocused && Glass.ShowKeyboardFocus(this));
+            ControlGlass.Draw(drawing, bounds, r, restingFill, IsKeyboardFocused && Glass.ShowKeyboardFocus(this),
+                liquid: LiquidGlass.Enabled(this));
             DrawInteraction(drawing, bounds, r);
             if (swatchFill != null)
             {
@@ -665,17 +693,15 @@ namespace MusicWidget.NativeMini
         internal static readonly Brush Knob = CreateKnob();
         private static readonly Brush SliderFill = Glass.Gradient(Color.FromArgb(170, 240, 248, 255),
             Color.FromArgb(139, 224, 231, 244), new Point(0, 0), new Point(0, 1));
-        private Brush fill;
+        private Brush fill, liquidFill;
         private readonly bool progress;
-        private double displayed;
-        private double from;
-        private double target;
+        private readonly ScaleTransform progressScale;
         private double dragOffset;
-        private DateTime started;
 
         internal GlassRange(Color aura, bool progress)
         {
             this.progress = progress;
+            if (progress) progressScale = new ScaleTransform(0, 1);
             SetAura(aura);
             Template = RangeTemplate;
             FocusVisualStyle = null;
@@ -699,7 +725,8 @@ namespace MusicWidget.NativeMini
 
         internal void SetAura(Color aura)
         {
-            if (!progress) { fill = SliderFill; return; }
+            liquidFill = LiquidGlass.Progress(aura);
+            if (!progress) { fill = SliderFill; InvalidateVisual(); return; }
             var baseColor = Glass.Mix(aura, Color.FromRgb(244, 246, 255), 0.72);
             fill = Glass.Gradient(Glass.Mix(Colors.White, baseColor, 0.61), baseColor,
                 new Point(0, 0), new Point(0, 0.75));
@@ -724,31 +751,38 @@ namespace MusicWidget.NativeMini
 
         internal void StopProgressAnimation()
         {
-            CompositionTarget.Rendering -= AnimateFrame;
-            displayed = Value;
-            InvalidateVisual();
+            if (progressScale == null) return;
+            progressScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+            progressScale.ScaleX = VisualFraction(Value);
         }
 
-        private void AnimateFrame(object sender, EventArgs e)
+        protected override void OnMaximumChanged(double oldMaximum, double newMaximum)
         {
-            double fraction = Math.Min(1, (DateTime.UtcNow - started).TotalMilliseconds / 160);
-            displayed = from + (target - from) * fraction;
-            if (fraction >= 1) CompositionTarget.Rendering -= AnimateFrame;
+            base.OnMaximumChanged(oldMaximum, newMaximum);
+            StopProgressAnimation();
             InvalidateVisual();
         }
 
         protected override void OnValueChanged(double oldValue, double newValue)
         {
             base.OnValueChanged(oldValue, newValue);
-            StopProgressAnimation();
-            if (progress && AnimateProgress && IsVisible && Glass.MotionEnabled && SystemParameters.ClientAreaAnimation && Math.Abs(newValue - oldValue) < (Maximum - Minimum) / 15)
+            if (progressScale == null) { InvalidateVisual(); return; }
+            // WPF interpolates the retained fill. Do not subscribe to the
+            // desktop frame loop or rebuild the entire slider on every frame.
+            double start = progressScale.ScaleX, end = VisualFraction(newValue);
+            progressScale.ScaleX = end;
+            bool slide = AnimateProgress && IsVisible && !IsMouseCaptured && Glass.MotionEnabled &&
+                SystemParameters.ClientAreaAnimation && newValue > oldValue &&
+                newValue - oldValue < (Maximum - Minimum) / 15;
+            if (slide)
             {
-                from = displayed = oldValue;
-                target = newValue;
-                started = DateTime.UtcNow;
-                CompositionTarget.Rendering += AnimateFrame;
+                var motion = new DoubleAnimation(start, end, TimeSpan.FromMilliseconds(150)) { FillBehavior = FillBehavior.Stop };
+                // A normal track moves this rail by just a few pixels per second.
+                // Limit only this clock, leaving pointer and menu animations alone.
+                Timeline.SetDesiredFrameRate(motion, 30);
+                progressScale.BeginAnimation(ScaleTransform.ScaleXProperty, motion);
             }
-            InvalidateVisual();
+            else progressScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
         }
 
         protected override void OnRender(DrawingContext drawing)
@@ -756,27 +790,35 @@ namespace MusicWidget.NativeMini
             double size = ActualWidth;
             double top = progress ? ActualHeight - 4 : (ActualHeight - 4) / 2;
             if (size <= 0) return;
-            double fraction = VisualFraction(progress ? displayed : Value);
+            bool liquid = LiquidGlass.Enabled(this);
+            double fraction = VisualFraction(Value);
             double inset = progress ? 0 : Math.Min(14, size / 2);
             double filled = Math.Max(0, size - 2 * inset) * fraction;
-            drawing.DrawRoundedRectangle(progress ? Rail : ControlGlass.WellFill, null,
-                new Rect(0, top, size, 4), progress ? 0 : 2, 2);
+            var track = new Rect(0, top, size, 4);
             if (progress)
-                drawing.DrawRectangle(RailInset, null, new Rect(0, top, size, 4));
-            double fillWidth = progress ? filled : filled + inset;
-            if (fillWidth > 0)
             {
-                drawing.DrawRoundedRectangle(fill, null, new Rect(0, top, fillWidth, 4), progress ? 0 : 2, 2);
-                if (progress)
-                    drawing.DrawRectangle(ProgressInset, null, new Rect(0, top, fillWidth, 4));
+                drawing.DrawRectangle(liquid ? LiquidGlass.Rail : Rail, null, track);
+                if (!liquid) drawing.DrawRectangle(RailInset, null, track);
+                drawing.PushTransform(progressScale);
+                drawing.DrawRectangle(liquid ? liquidFill : fill, null, track);
+                drawing.DrawRectangle(liquid ? LiquidGlass.RailLight : ProgressInset, null, track);
+                drawing.Pop();
+            }
+            else
+            {
+                drawing.DrawRoundedRectangle(liquid ? LiquidGlass.Rail : ControlGlass.WellFill, null, track, 2, 2);
+                var complete = new Rect(0, top, filled + inset, 4);
+                drawing.DrawRoundedRectangle(liquid ? liquidFill : fill, null, complete, 2, 2);
+                if (liquid) drawing.DrawRoundedRectangle(LiquidGlass.RailLight, null, complete, 2, 2);
             }
             if (IsKeyboardFocused && Glass.ShowKeyboardFocus(this))
-                drawing.DrawLine(new Pen(Glass.InkBrush, 0.65), new Point(0, top - 0.5), new Point(size, top - 0.5));
+                drawing.DrawLine(LiquidGlass.RailFocus, new Point(0, top - 0.5), new Point(size, top - 0.5));
             if (!progress)
             {
                 double lens = Math.Max(0, (double)GetValue(LensProperty));
                 var thumb = Glass.LensBounds(new Rect(filled, top - 6.5, 2 * inset, 17), lens, .3, .45);
-                ControlGlass.Draw(drawing, thumb, thumb.Height / 2, IsMouseCaptured ? Glass.HeldLens : Knob, lift: false);
+                ControlGlass.Draw(drawing, thumb, thumb.Height / 2,
+                    IsMouseCaptured ? Glass.HeldLens : liquid ? LiquidGlass.Knob : Knob, lift: false, liquid: liquid);
             }
         }
 

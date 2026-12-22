@@ -225,6 +225,7 @@ public sealed class TrackPreviewProcess : IDisposable
 
     public bool IsCompleted { get { return work.IsCompleted; } }
     public string StreamUrl { get { return work.Status == TaskStatus.RanToCompletion ? work.Result : null; } }
+    public string Error { get; private set; }
 
     public TrackPreviewProcess(string videoId, string executable)
     {
@@ -234,8 +235,8 @@ public sealed class TrackPreviewProcess : IDisposable
         string[] arguments = {
             "--ignore-config", "--no-plugin-dirs", "--no-cache-dir", "--no-cookies", "--no-cookies-from-browser",
             "--no-playlist", "--match-filters", "!is_live", "--socket-timeout", "8", "--retries", "0",
-            "--extractor-retries", "0", "--no-warnings", "--get-url",
-            "-f", "bestaudio[ext=m4a][protocol=https]/bestaudio[protocol=https]", "--", url
+            "--extractor-retries", "0", "--no-warnings", "--get-url", "--extractor-args", "youtube:skip=hls,dash",
+            "-f", "140[protocol=https]/bestaudio[ext=m4a][protocol=https]/bestaudio[protocol=https]", "--", url
         };
         work = Task.Run(() => Run(executable, arguments));
     }
@@ -256,15 +257,29 @@ public sealed class TrackPreviewProcess : IDisposable
                 if (!process.Start()) return null;
                 bool assigned = job != null && job.Assign(process);
                 Task<string> output = process.StandardOutput.ReadToEndAsync();
-                process.BeginErrorReadLine();
+                var errors = process.StandardError.ReadToEndAsync();
                 var clock = Stopwatch.StartNew();
                 while (!process.WaitForExit(75))
                 {
                     if (Volatile.Read(ref disposed) == 0 && clock.ElapsedMilliseconds < 25000) continue;
                     SearchProcessJob.StopTree(process, assigned ? job : null);
+                    Error = "onlineTimeout";
                     return null;
                 }
-                if (process.ExitCode != 0 || Volatile.Read(ref disposed) != 0 || !output.Wait(1000)) return null;
+                if (Volatile.Read(ref disposed) != 0 || !output.Wait(1000)) return null;
+                if (process.ExitCode != 0)
+                {
+                    string detail = errors.Wait(1000) ? errors.Result : "";
+                    if (Regex.IsMatch(detail, @"sign in|HTTP Error 429|too many requests|confirm you", RegexOptions.IgnoreCase))
+                        Error = "onlineLimited";
+                    else if (Regex.IsMatch(detail, @"private video|video unavailable|members.only|age.restricted", RegexOptions.IgnoreCase))
+                        Error = "onlineUnavailable";
+                    else if (Regex.IsMatch(detail, @"timed out|connection reset|unable to resolve", RegexOptions.IgnoreCase))
+                        Error = "onlineTimeout";
+                    else if (Regex.IsMatch(detail, @"HTTP Error 403", RegexOptions.IgnoreCase))
+                        Error = "onlineRejected";
+                    return null;
+                }
                 string line = output.Result.Trim();
                 Uri uri;
                 if (line.Length > 8192 || line.IndexOfAny(new[] { '\r', '\n' }) >= 0 ||

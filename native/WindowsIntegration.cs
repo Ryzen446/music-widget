@@ -62,6 +62,8 @@ namespace MusicWidget.NativeApp
                 auto.Checked = File.Exists(StartupLink);
                 folder.Text = T("openMusicFolder");
                 quit.Text = T("quit");
+                var aura = Glass.Aura;
+                trayMenu.LiquidTint = UseLiquidGlass ? (Drawing.Color?)Drawing.Color.FromArgb(aura.R, aura.G, aura.B) : null;
                 trayMenu.RefreshLayout();
             };
             tray = new Forms.NotifyIcon { Icon = trayIcon, Text = "Music Widget", Visible = true };

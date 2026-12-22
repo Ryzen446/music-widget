@@ -14,6 +14,19 @@ public static class TrackDownloader
     private const string ProgressMarker = "MusicWidgetProgress:";
     private const string ConversionMarker = "MusicWidgetConversion:ExtractAudio|";
 
+    private static string FailureReason(string detail)
+    {
+        // Never display or persist the tool's raw diagnostics (they can contain signed URLs).
+        const RegexOptions flags = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
+        if (Regex.IsMatch(detail, @"sign in|HTTP Error 429|too many requests|confirm you", flags)) return "onlineLimited";
+        if (Regex.IsMatch(detail, @"private video|video unavailable|members.only|age.restricted", flags)) return "onlineUnavailable";
+        if (Regex.IsMatch(detail, @"HTTP Error 403|requested format is not available|no video formats", flags)) return "onlineRejected";
+        if (Regex.IsMatch(detail, @"timed out|connection reset|unable to resolve|network is unreachable", flags)) return "onlineTimeout";
+        if (Regex.IsMatch(detail, @"permission denied|no space left|access is denied|file name too long", flags)) return "downloadStorageError";
+        if (Regex.IsMatch(detail, @"postprocessing:|ffmpeg (exited|not found)", flags)) return "downloadConversionError";
+        return "downloadFailed";
+    }
+
     private static string Quote(string value)
     {
         return "\"" + Regex.Replace(value, @"(\\*)""|(\\+)$", match =>
@@ -237,7 +250,7 @@ public static class TrackDownloader
                 bool hasFfmpeg = File.Exists(Path.Combine(binDir, "ffmpeg.exe"));
 
                 string audioArgs = hasFfmpeg
-                    ? "--ffmpeg-location " + Quote(binDir) + " -x --audio-format mp3 --audio-quality 0"
+                    ? "--ffmpeg-location " + Quote(binDir) + " -f \"140[protocol=https]/ba[ext=m4a][protocol=https]/ba\" -x --audio-format mp3 --audio-quality 0"
                     : "-f \"140/139/ba[ext=m4a]\"";
 
                 string libraryPath = Path.GetFullPath(outputDir);
@@ -245,36 +258,54 @@ public static class TrackDownloader
                 Directory.CreateDirectory(staging);
                 var start = new ProcessStartInfo(ytdlpPath,
                     publicOptions + audioArgs + " --no-playlist --playlist-items 1 --no-warnings --no-simulate --no-overwrites" +
-                    " --windows-filenames --trim-filenames 170 --encoding utf-8 --progress --newline --progress-delta 0.25 " +
+                    " --check-formats --socket-timeout 12 --retries 3 --extractor-retries 1 --fragment-retries 3 " +
+                    "--windows-filenames --trim-filenames 140 --encoding utf-8 --progress --newline --progress-delta 0.25 " +
                     "--progress-template " + Quote("download:" + ProgressMarker + "%(progress.status)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s") +
                     " --progress-template " + Quote("postprocess:MusicWidgetConversion:%(progress.postprocessor)s|%(progress.status)s") + " --print " +
                     Quote("after_move:" + FileMarker + "%(filepath)s") + " -P " + Quote(staging) +
                     " -o " + Quote(outTemplate) + " -- " + Quote(downloadUrl)) {
                     UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true,
-                    RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8
+                    RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
                 };
                 using (var process = Process.Start(start))
                 {
-                    var output = ReadDownloadOutput(process.StandardOutput, report);
-                    process.BeginErrorReadLine();
-                    if (!process.WaitForExit(300000)) { process.Kill(); throw new TimeoutException("downloadTooLong"); }
+                    var errors = process.StandardError.ReadToEndAsync();
+                    // A long track can legitimately take over five minutes. Time out stalls,
+                    // not active transfers, and leave enough time for MP3 conversion.
+                    var clock = Stopwatch.StartNew();
+                    long deadline = 90000;
+                    var output = ReadDownloadOutput(process.StandardOutput, (phase, bytes, total) =>
+                    {
+                        System.Threading.Interlocked.Exchange(ref deadline, clock.ElapsedMilliseconds +
+                            (phase == "downloadTransferring" ? 90000 : 300000));
+                        report(phase, bytes, total);
+                    });
+                    while (!process.WaitForExit(1000))
+                    {
+                        if (clock.ElapsedMilliseconds < System.Threading.Interlocked.Read(ref deadline)) continue;
+                        process.Kill();
+                        process.WaitForExit(2000);
+                        throw new TimeoutException("downloadTooLong");
+                    }
                     if (output.Wait(1000) && process.ExitCode == 0 && !String.IsNullOrEmpty(output.Result))
                     {
                         string path = Path.GetFullPath(output.Result);
-                        if (String.Equals(Path.GetDirectoryName(path), staging, StringComparison.OrdinalIgnoreCase) && File.Exists(path))
+                        if (String.Equals(Path.GetDirectoryName(path), staging, StringComparison.OrdinalIgnoreCase) &&
+                            File.Exists(path) && new FileInfo(path).Length > 0)
                         {
                             string saved = MoveIntoLibrary(path, libraryPath);
                             dispatcher.BeginInvoke(new Action(() => onCompleted(true, saved)));
                             return;
                         }
                     }
+                    string failure = errors.Wait(1000) ? FailureReason(errors.Result) : "downloadFailed";
+                    dispatcher.BeginInvoke(new Action(() => onCompleted(false, failure)));
                 }
-
-                dispatcher.BeginInvoke(new Action(() => onCompleted(false, "downloadFailed")));
             }
             catch (Exception ex)
             {
-                string reason = ex is TimeoutException ? "downloadTooLong" : "downloadFailed";
+                string reason = ex is TimeoutException ? "downloadTooLong" :
+                    ex is UnauthorizedAccessException || ex is IOException ? "downloadStorageError" : "downloadFailed";
                 dispatcher.BeginInvoke(new Action(() => onCompleted(false, reason)));
             }
             finally

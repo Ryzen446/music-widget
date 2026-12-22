@@ -1,6 +1,7 @@
 using System;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
@@ -15,6 +16,7 @@ namespace MusicWidget.NativeApp
             "DesignProgress", typeof(double), typeof(WidgetWindow), new PropertyMetadata(0.0));
         private FrameworkElement floaterAnchor;
         private FrameworkElement floaterSurface;
+        private Popup detachedFlyout;
         private Rect floaterBounds;
         private Rect floaterAnchorBounds;
         private double floaterRadius;
@@ -40,7 +42,7 @@ namespace MusicWidget.NativeApp
         {
             hostBounds = paneBounds;
             if (animatedFrame != null) hostBounds.Union(transitionHost);
-            if (floaterSurface != null) hostBounds.Union(floaterBounds);
+            if (floaterSurface != null && detachedFlyout == null) hostBounds.Union(floaterBounds);
             if (paneLayer != null)
             {
                 paneLayer.Width = paneBounds.Width;
@@ -48,7 +50,7 @@ namespace MusicWidget.NativeApp
                 Canvas.SetLeft(paneLayer, paneBounds.X - hostBounds.X);
                 Canvas.SetTop(paneLayer, paneBounds.Y - hostBounds.Y);
             }
-            if (floaterSurface != null)
+            if (floaterSurface != null && detachedFlyout == null)
             {
                 Canvas.SetLeft(floaterSurface, floaterBounds.X - hostBounds.X);
                 Canvas.SetTop(floaterSurface, floaterBounds.Y - hostBounds.Y);
@@ -64,7 +66,7 @@ namespace MusicWidget.NativeApp
         {
             if (handle == IntPtr.Zero || paneBounds.Width < 1 || paneBounds.Height < 1) return;
             var pane = new Rect(paneBounds.X - hostBounds.X, paneBounds.Y - hostBounds.Y, paneBounds.Width, paneBounds.Height);
-            var floater = FloaterVisualBounds();
+            var floater = detachedFlyout == null ? FloaterVisualBounds() : Rect.Empty;
             if (!floater.IsEmpty) floater.Offset(-hostBounds.X, -hostBounds.Y);
             double dpi = NativeBackdrop.GetWindowDpiScale(handle);
             if (animatedFrame != null)
@@ -76,7 +78,15 @@ namespace MusicWidget.NativeApp
                 dpi == lastRegionDpi && paneRadius == lastPaneRadius) return;
             double radius = floaterSurface != null && floaterSurface.RenderTransform is ScaleTransform
                 ? floaterRadius * ((ScaleTransform)floaterSurface.RenderTransform).ScaleY : floaterRadius;
-            if (NativeBackdrop.SetGlassRegion(handle, dpi, SurfaceRect(pane, paneRadius),
+            // GDI's rounded region drops the last device pixel on the two far
+            // edges. Preserve the lens rim, including while a flyout is open.
+            var silhouette = pane;
+            if (UseLiquidGlass)
+            {
+                silhouette.Width = (Math.Ceiling(pane.Right * dpi) + .5) / dpi - pane.Left;
+                silhouette.Height = (Math.Ceiling(pane.Bottom * dpi) + .5) / dpi - pane.Top;
+            }
+            if (NativeBackdrop.SetGlassRegion(handle, dpi, SurfaceRect(silhouette, paneRadius),
                 floater.IsEmpty ? null : SurfaceRect(floater, radius)) != 0) return;
             lastPaneRegion = pane;
             lastFloaterRegion = floater;
@@ -214,7 +224,15 @@ namespace MusicWidget.NativeApp
             CompositionTarget.Rendering -= RenderFloaterRegion;
             PanelKit.ResetPopoverAnimation(surface);
             GlassUi.SetFlyoutBackdrop(surface, null);
-            glassHost.Children.Remove(surface);
+            if (detachedFlyout != null)
+            {
+                var popup = detachedFlyout;
+                detachedFlyout = null;
+                popup.IsOpen = false;
+                popup.Child = null;
+                glassHost.Children.Remove(popup);
+            }
+            else glassHost.Children.Remove(surface);
             ApplyHostBounds();
         }
 
@@ -305,6 +323,24 @@ namespace MusicWidget.NativeApp
             var overlap = Rect.Intersect(paneBounds, floaterBounds);
             if (acrylic && RenderCapability.Tier != 0 && overlap.Width >= 8 * zoom && overlap.Height >= 8 * zoom)
                 GlassUi.SetFlyoutBackdrop(surface, CreateFlyoutBackdrop(zoom));
+            // On some Windows builds the DWM acrylic fills the whole HWND even
+            // with a nonrectangular SetWindowRgn. Keep the player at its own size.
+            if (UseLiquidGlass && !paneBounds.Contains(floaterBounds))
+            {
+                glassHost.Children.Remove(surface);
+                surface.SetValue(Mini.LiquidGlass.EnabledProperty, true);
+                if (acrylic) surface.SetResourceReference(Border.BackgroundProperty, GlassUi.DetachedMaterial);
+                detachedFlyout = new Popup
+                {
+                    AllowsTransparency = true, StaysOpen = true,
+                    PlacementTarget = glassHost, Placement = PlacementMode.Relative,
+                    HorizontalOffset = floaterBounds.Left - paneBounds.Left,
+                    VerticalOffset = floaterBounds.Top - paneBounds.Top,
+                    Child = surface
+                };
+                glassHost.Children.Add(detachedFlyout);
+                detachedFlyout.IsOpen = true;
+            }
             if (Motion) AnimateFloater(true);
             ApplyHostBounds();
             FocusFloater();
@@ -363,7 +399,7 @@ namespace MusicWidget.NativeApp
                     }
                 });
             CompositionTarget.Rendering -= RenderFloaterRegion;
-            CompositionTarget.Rendering += RenderFloaterRegion;
+            if (detachedFlyout == null) CompositionTarget.Rendering += RenderFloaterRegion;
         }
 
         private void AnchorUnloaded(object sender, RoutedEventArgs args) { CloseFloater(); }
@@ -377,7 +413,8 @@ namespace MusicWidget.NativeApp
         {
             EndDesignTransition();
             SetValue(Mini.Glass.KeyboardFocusVisibleProperty, false);
-            if (floaterSurface == null || floaterAnchor.IsMouseOver || floaterSurface.IsMouseCaptureWithin) return;
+            if (floaterSurface == null || floaterAnchor.IsMouseOver || floaterSurface.IsMouseCaptureWithin ||
+                (detachedFlyout != null && floaterSurface.IsMouseOver)) return;
             var point = args.GetPosition(glassHost);
             point.Offset(hostBounds.X, hostBounds.Y);
             if (floaterAnchorBounds.Contains(point) && args.ChangedButton == MouseButton.Left)

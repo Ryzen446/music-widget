@@ -53,19 +53,29 @@ namespace MusicWidget.NativeApp
             catch (UnauthorizedAccessException) { return false; }
         }
 
-        public static Task InstallAsync(string toolsDirectory, IProgress<OnlineInstallProgress> progress, CancellationToken cancellation)
+        public static Task InstallAsync(string toolsDirectory, IProgress<OnlineInstallProgress> progress, CancellationToken cancellation,
+            bool refreshYoutube = false)
         {
             string directory = Path.GetFullPath(toolsDirectory);
-            return Task.Run(() => Install(directory, progress, cancellation), cancellation);
+            return Task.Run(() => Install(directory, progress, cancellation, refreshYoutube), cancellation);
         }
 
-        private static void Install(string directory, IProgress<OnlineInstallProgress> progress, CancellationToken cancellation)
+        private static void Install(string directory, IProgress<OnlineInstallProgress> progress, CancellationToken cancellation,
+            bool refreshYoutube)
         {
             Directory.CreateDirectory(directory);
             string lockPath = Path.Combine(directory, ".online-tools.lock");
             using (var guard = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.Write, FileShare.None))
             {
-                string[] missing = ToolFiles.Where(file => !IsPresent(Path.Combine(directory, file))).ToArray();
+                // Repair older installations on explicit activation or setup, never at player startup.
+                string youtube = Path.Combine(directory, "yt-dlp.exe");
+                Version installed;
+                if (!refreshYoutube && IsPresent(youtube) &&
+                    Version.TryParse(FileVersionInfo.GetVersionInfo(youtube).FileVersion, out installed) &&
+                    installed < new Version(2026, 12, 12))
+                    refreshYoutube = true;
+                string[] missing = ToolFiles.Where(file => (refreshYoutube && file == "yt-dlp.exe") ||
+                    !IsPresent(Path.Combine(directory, file))).ToArray();
                 if (missing.Length == 0) return;
                 if (!Environment.Is64BitOperatingSystem)
                     throw new PlatformNotSupportedException("64-bit Windows is required to install the online tools.");
@@ -100,7 +110,7 @@ namespace MusicWidget.NativeApp
                     foreach (var file in missing)
                     {
                         string destination = Path.Combine(directory, file);
-                        if (IsPresent(destination)) continue;
+                        if (IsPresent(destination) && !(refreshYoutube && file == "yt-dlp.exe")) continue;
                         string source = Path.Combine(staging, file);
                         if (File.Exists(destination)) File.Replace(source, destination, null);
                         else File.Move(source, destination);

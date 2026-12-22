@@ -49,6 +49,7 @@ namespace MusicWidget.NativeApp
         public int AppearanceVersion { get; set; }
         public string ThemeName { get; set; }
         public string DesignMode { get; set; }
+        public bool LiquidPlayer { get; set; }
         public string AuraColor { get; set; }
         public string AuraMode { get; set; }
         public double SizeScale { get; set; }
@@ -73,6 +74,7 @@ namespace MusicWidget.NativeApp
             Shortcuts = ShortcutDefaults();
             LocalVolume = .2;
             DesignMode = "Minimalist";
+            LiquidPlayer = true;
             AuraColor = "#DCE4EF";
             AuraMode = "Static";
             SizeScale = 1;

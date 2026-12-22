@@ -25,6 +25,7 @@ $arguments += $references | ForEach-Object { "/reference:$_" }
 $arguments += @(
     (Join-Path $PSScriptRoot 'NativeMiniPlayer.cs')
     (Join-Path $PSScriptRoot 'GlassControls.cs')
+    (Join-Path $PSScriptRoot 'LiquidGlass.cs')
     (Join-Path $repository 'lib\NativeBackdrop.cs')
 )
 & $compiler @arguments
